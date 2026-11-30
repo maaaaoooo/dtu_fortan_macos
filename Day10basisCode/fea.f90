@@ -5,7 +5,7 @@ module fea
     implicit none
     save
     private
-    public :: displ, initial, buildload, buildstiff, enforce, recover, compliance, eigen, mmul
+    public :: displ, initial, buildload, buildstiff, enforce, recover, compliance, eigen, mmul, Newton_Raphson, Euler_method, Residual, enforce_NR
 
 contains
 
@@ -14,82 +14,225 @@ contains
 !
 
     subroutine Newton_Raphson
-    
-    use fedata
-    use plane42rectskewd
 
-    integer, dimension(mdim) :: edof
-    real(wp) :: delta_p(2*nn)
-    real(wp), parameter :: tol = 1.0e-10_wp
-    integer :: e, i, neqn
-    integer, parameter :: n_incr = 200, i_max = 500
+        use fedata
+        use numeth
+        use processor
+        use plane42rectskewd
 
-    D_0 = 0.0_wp
-    p_0 = 0.0_wp
-    delta_p = p/n_incr
+        integer, dimension(mdim) :: edof
+        real(wp) :: delta_p(2*nn), delta_D(2*nn), D_i(2*nn)
+        real(wp), parameter :: tol = 1.0e-10_wp
+        integer :: e, i, y, n, idof
+        integer, parameter :: n_incr = 600, i_max = 500
+        real(wp), dimension(:), allocatable :: plotval
+        ! Logical argument for convergence test
+        logical :: converged
 
-    do n = 1, n_incr
+        neqn = 2*nn
 
-        p_0 = p_0 + delta_p
-        D_i = D_0
-        do i = 0, i_max
+        call buildload
 
-            ! Calling residual vector
-            call residual
-            ! Enforcing boundary conditions
-            call enforce_NR
+        d = 0.0_wp
+        p_0 = 0.0_wp
+        delta_p = p/n_incr
 
-            ! Check if convergence is met
-            if (norm2(R_vec)<= tol * norm2(p)) exit    
+        do n = 1, n_incr
+            ! Add an incremental load to p_0, for n = 1, p_1 = 0 + p/n_incr
+            p_0 = p_0 + delta_p
+            ! Call the displacement up till this point, for n = 1, d = 0
+            D_i = d
 
-            ! Assembling stiffness matrix
-            call buildstiff
-            call enforce_NR
+            ! Set converged to false befor iteration
+            converged = .false.
+            do i = 0, i_max
 
+                ! Calling residual vector
+                call residual(D_i)
+
+                ! Go through number of boundary conditions
+                do y = 1, nb
+                    ! Find global dof which is locked
+                    idof = int(2*(bound(y,1)-1) + bound(y,2))
+                    ! Set locked DOFs to zero
+                    R_vec(idof) = 0
+                end do
+
+                ! Check if convergence is met
+                if (norm2(R_vec)<= tol * norm2(p)) then
+                    ! Note convergence by setting boolean to true
+                    converged = .true.
+                    exit
+                end if
+
+                ! Assembling stiffness matrix
+                call buildstiff(D_i)
+
+                ! Enforce boundary conditions on Kmat
+                call enforce_NR
+            
+                ! Use factor, solve/bfactor, bsolve from DISPL
+                if (.not. banded) then
+                    ! Factor stiffness matrix
+                    call factor(kmat)
+                    ! Solve for displacement vector
+                    R_vec = -R_vec
+                    call solve(kmat, R_vec)
+                else
+                    ! Factor banded stiffness matrix
+                    call bfactor(kmat)
+                    ! Solve for displacement vector
+                    R_vec = -R_vec
+                    call bsolve(kmat, R_vec)
+                end if
+
+                ! bsolve returns values with last input-vector => update delta_D
+                delta_D(1:neqn) = R_vec(1:neqn)
+            
+                ! Add displacement-change to n-th Displacement for 
+                D_i(1:neqn) = D_i(1:neqn) + delta_D(1:neqn)
+            
+
+            end do
+
+            ! Checking if convergence was met
+            if (.not. converged) then
+                ! Print warning if convergence was not achieved
+                print *, 'Did not converge in load step n =', n, ' after i_max =', i_max, ' iterations'
+            end if
+
+            ! Save iteration in d
+            d(1:neqn) = D_i(1:neqn)
 
         end do
 
+        allocate (plotval(ne))
+        do e = 1, ne
+            ! Allocated different stresses to elements
+            if (element(e)%id == 1) then
+                plotval(e) = stress(e,1)
+            ! Allocated different stresses to elements    
+            else if (element(e)%id == 2) then
+                plotval(e) = stress(e,3)
+            end if
+        end do
 
-    end do
+        ! Recover stress
+        call recover
+
+        ! Output results
+        call output
+
+        call plotmatlabdef('Deformed')
+        call plotmatlabeval('Shear stress',plotval)
+        call plotmatlabeval('von Mises', stress_eq(:, 1))
+        call plotmatlabevec('Principal stresses', stress_eq(:, 2), stress_eq(:, 3), stress_eq(:, 4))
 
     end subroutine Newton_Raphson
 
 !
 !--------------------------------------------------------------------------------------------------
 !
+    subroutine Euler_method
 
+    use fedata
+    use numeth
+    use processor
+    use plane42rectskewd
+    
 
-    subroutine residual
+    integer, dimension(mdim) :: edof
+    real(wp) :: delta_p(2*nn), delta_D(2*nn), D_i(2*nn)
+    real(wp), parameter :: tol = 1.0e-10_wp
+    integer :: e, i, y, n, idof
+    integer, parameter :: n_incr = 200
+
+    neqn = 2*nn
+
+    allocate (R_vec(neqn))
+
+    d = 0.0_wp
+    p_0 = 0.0_wp
+    delta_p = p/n_incr
+    D_i = d
+
+    do n = 1, n_incr
+
+        p_0 = p_0 + delta_p
+        call buildstiff(D_i)
+        call enforce_NR
+
+        ! Calculate change in displacement
+        if (.not. banded) then
+            ! Factor stiffness matrix
+            call factor(kmat)
+            ! Solve for displacement vector
+            call solve(-kmat, R_vec)
+        else
+            ! Factor banded stiffness matrix
+            call bfactor(kmat)
+            ! Solve for displacement vector
+            call bsolve(-kmat, R_vec)
+        end if
+
+        ! Setting the change in displacement equal to the result of the solver
+        delta_D(1:neqn) = R_vec(1:neqn)
+
+        ! Add change in displacement to total solution
+        d(1:neqn) = d(1:neqn) + delta_D(1:neqn)
+    end do
+
+    
+
+    end subroutine Euler_method
+!
+!--------------------------------------------------------------------------------------------------
+!
+
+    subroutine residual(D_i)
 
         use fedata
         use plane42rectskewd
 
-        integer :: e, i, j
-        real(wp) :: R_vec(2*nn)
+        real(wp), intent(in) :: D_i(:)
+        real(wp) :: de(8)
+        integer :: e, i, j, y
+        real(wp), dimension(mdim) :: xe
+
+        integer :: nen, edof(8)
+        real(wp) :: young, nu, thk, dens, R_int(8)
+
+        neqn = 2*nn
+
+        R_vec = 0.0_wp
 
         do e = 1, ne
             nen = element(e)%numnode
             ! Picking out the different edofs
-            do i = 1, nen
-                edof(2*i-1) = 2 * element(e)%ix(i) - 1
-                edof(2*i)   = 2 * element(e)%ix(i)
-            end do
+            do y = 1, nen
+                edof(2*y-1) = 2 * element(e)%ix(y) - 1
+                edof(2*y)   = 2 * element(e)%ix(y)
+                xe(2*y-1) = x(element(e)%ix(y),1)
+                xe(2*y) = x(element(e)%ix(y),2)
+            end do                    
+
             young = mprop(element(e)%mat)%young
             nu = mprop(element(e)%mat)%nu
             thk = mprop(element(e)%mat)%thk
             dens = mprop(element(e)%mat)%dens
-            call plane42rect_ke(xe, young, nu, thk, ke, dens, R_int)
-            ! Assemble the residual vector
-            do i = 1, 2*nen
-                do j = 1, 2*nen
-                    ! Translating the element wise intertal residual to global
-                    R_vec(edof(1:2*nen)) = R_vec(edof(1:2*nen)) + R_int(1:2*nen)
-                end do
-            end do
 
-            ! Calculating the global residual
-            R_vec(1:2*nen) = R_vec(1:2*nen) - p_0(1:2*nen)
+            de(1:2*nen) = D_i(edof(1:2*nen))
+
+            ! Assemble the residual vector
+            call plane42rect_residual(xe, young, nu, thk, dens, R_int, de)
+            
+            ! Translating the element wise intertal residual to global
+            R_vec(edof(1:2*nen)) = R_vec(edof(1:2*nen)) + R_int(1:2*nen)
+                
         end do
+
+        ! Calculating the global residual
+        R_vec = R_vec - p_0
 
     end subroutine residual
 
@@ -134,7 +277,8 @@ contains
             end do
             allocate (kmat(bw, neqn))
         end if
-        allocate (p(neqn), d(neqn))
+        allocate (R_vec(neqn))
+        allocate (p(neqn), d(neqn), p_0(neqn))
         allocate (strain(ne, 3), stress(ne, 3))
         allocate (stress_eq(ne, 4))
 
@@ -156,12 +300,15 @@ contains
 
         integer :: e
         real(wp), dimension(:), allocatable :: plotval
+        real(wp) :: d0(2*nn)
+        d0 = 0.0_wp
 
         ! Build load-vector
         call buildload
 
         ! Build stiffness matrix
-        call buildstiff
+    
+        call buildstiff(d0)
 
         ! Remove rigid body modes
         call enforce
@@ -225,6 +372,7 @@ contains
         logical, allocatable :: is_fixed(:)
         ! For the plotting
         real(wp) :: len_model, scale_mode, tvec(2)
+        real(wp) :: d0(2*nn)
 
         ! Give vector right dimensions
         allocate(xv(neqn), yv(neqn), is_fixed(neqn), xv_old(neqn), yv_old(neqn))
@@ -260,7 +408,7 @@ contains
         call buildload
 
         ! Build stiffness matrix
-        call buildstiff
+        call buildstiff(d0)
 
         ! Remove rigid body modes
         call enforce
@@ -405,7 +553,7 @@ contains
 !
 !--------------------------------------------------------------------------------------------------
 !
-    subroutine buildstiff
+    subroutine buildstiff(D_i)
 
         !! This subroutine builds the global stiffness matrix from
         !! the local element stiffness matrices
@@ -421,11 +569,12 @@ contains
         integer, dimension(mdim) :: edof
         real(wp), dimension(mdim) :: xe
         real(wp), dimension(mdim, mdim) :: ke
+        real(wp), intent(in) :: D_i(:)
 ! Hint for modal analysis:
         real(wp), dimension(mdim, mdim) :: me
         real(wp) :: young, area
 ! Hint for modal analysis and continuum elements:
-        real(wp) :: nu, dens, thk
+        real(wp) :: nu, dens, thk, de(8)
 
         ! Reset stiffness matrix
         kmat = 0
@@ -457,7 +606,8 @@ contains
                 nu = mprop(element(e)%mat)%nu
                 thk = mprop(element(e)%mat)%thk
                 dens = mprop(element(e)%mat)%dens
-                call plane42rect_ke(xe, young, nu, thk, ke, dens, R_int)
+                de(1:2*nen) = D_i(edof(1:2*nen))
+                call plane42rect_ke(xe, young, nu, thk, ke, dens, de)
                 ! Save element mass matrix to not calculate sitffnesses and masses
                 ! too many times, commented out in this exercise
                 !me_all(:,:,e) = me
@@ -591,8 +741,8 @@ contains
                 if (.not. penalty) then
                     do i = 1, nb
                         idof = int(2*(bound(i,1)-1) + bound(i,2))
-                        R_vec(1:neqn) = R_vec(1:neqn) - kmat(1:neqn, idof) * bound(i, 3)
-                        R_vec(idof) = bound(i, 3)
+                        ! p(1:neqn) = p(1:neqn) - kmat(1:neqn, idof) * bound(i, 3)
+                        ! p(idof) = bound(i, 3)
                         kmat(1:neqn, idof) = 0
                         kmat(idof, 1:neqn) = 0
                         kmat(idof, idof) = 1
@@ -602,7 +752,7 @@ contains
                 do i = 1, nb
                     idof = int(2*(bound(i,1)-1) + bound(i,2))
                     kmat(idof, idof) = kmat(idof, idof) + penal
-                    R_vec(idof) = penal * bound(i, 3)
+                    ! p(idof) = penal * bound(i, 3)
                 end do
             end if
         else
@@ -611,16 +761,16 @@ contains
                     idof = int(2*(bound(i,1)-1) + bound(i,2))
 
                     do k = (idof-min(idof-1, bw-1)), (idof-1)
-                        R_vec(k) = R_vec(k) - kmat(idof+1-k, k) * bound(i, 3)
+                        ! P(k) = P(k) - kmat(idof+1-k, k) * bound(i, 3)
                         kmat(idof+1-k, k) = 0
                     end do
                     
                     do r = 2, min(bw, neqn - idof + 1)
-                        R_vec(idof+r-1) = R_vec(idof+r-1) - kmat(r, idof) * bound(i, 3)
+                        ! P(idof+r-1) = P(idof+r-1) - kmat(r, idof) * bound(i, 3)
                         kmat(r, idof) = 0
                     end do
 
-                    R_vec(idof) = bound(i, 3)
+                    ! p(idof) = bound(i, 3)
                     kmat(1, idof) = 1
                 end do
             else
@@ -628,7 +778,7 @@ contains
                 do i = 1, nb
                     idof = int(2*(bound(i,1)-1) + bound(i,2))
                     kmat(1, idof) = kmat(1, idof) + penal
-                    R_vec(idof) = penal * bound(i, 3)
+                    ! p(idof) = penal * bound(i, 3)
                 end do
             end if
         end if
@@ -649,7 +799,7 @@ contains
         integer :: edof(mdim)
         real(wp), dimension(mdim) :: xe, de
         real(wp), dimension(mdim, mdim) :: ke
-        real(wp) :: young, area, R_int(2*nen)
+        real(wp) :: young, area, R_int(8)
 ! Hint for continuum elements:
         real(wp):: nu, dens, thk, sigma_vm, sigma_1, sigma_2, psi
         real(wp), dimension(3) :: estrain, estress
@@ -687,7 +837,7 @@ contains
                     thk = mprop(element(e)%mat)%thk
                     dens = mprop(element(e)%mat)%dens
                     ! Retrive ke and R_int
-                    call plane42rect_ke(xe, young, nu, thk, ke, dens, R_int)
+                    call plane42rect_ke(xe, young, nu, thk, ke, dens, de)
                     
                     ! Compute the internal forces
                     p(edof(1:2*nen)) = p(edof(1:2*nen)) + R_int(1:2*nen)

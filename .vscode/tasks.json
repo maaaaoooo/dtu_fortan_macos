@@ -11,7 +11,7 @@
             //"args": ["mod.f90", "main.f90", "-o", "main_program", "&&", "./main_program"],
             "options": {
                 //"cwd": "${workspaceFolder}/Introduction2fortran"
-                "cwd": "${workspaceFolder}/Day7basisCode"
+                "cwd": "${workspaceFolder}/Day10basisCode"
             },
             "group": {
                 "kind": "build",

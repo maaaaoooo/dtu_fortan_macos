@@ -110,6 +110,10 @@ module fedata
         !! Stiffness matrix
     real(wp), dimension(:,:,:), allocatable :: me_all
         !! Mass matrix of the different elements
+    real(wp), dimension(:), allocatable :: R_vec
+        !! Residual vector
+    real(wp), allocatable :: p_0(:)
+        !! P_0 for iterative scheme
     real(wp), dimension(:), allocatable :: omega
         !! The natural frequencies
     real(wp), dimension(:, :), allocatable :: dmat

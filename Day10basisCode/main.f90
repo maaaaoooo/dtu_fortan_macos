@@ -22,8 +22,8 @@ program main
     case ('STATIC', 'static')
         call displ
         call compliance
-    case ('STATIC, static_NL')
-        call 
+    case ('STATIC_NL', 'static_nl')
+        call Newton_Raphson
     case ('MODAL', 'modal')
     ! If dynamic -> the eigenvalues are calculated
         call eigen

@@ -26,24 +26,23 @@ module plane42rectskewd
     save
     
     private
-    public :: plane42rect_ke, plane42rect_re, plane42rect_ss
+    public :: plane42rect_ke, plane42rect_re, plane42rect_ss, plane42rect_residual
 
 contains
-                                                    ! LA TIL 'de', HUSK
     subroutine plane42rect_shape(ex, ey, xi, eta, n, B_0, J_det, J, de, B_L, A, G)
         implicit none
 
         real(wp), intent(in) :: ex(4), ey(4), xi, eta
         real(wp), dimension(:), intent(in)  :: de
         real(wp), intent(out) :: J_det, J(2, 2), n(2,8), G(4, 8), A(3, 4)
-        real(wp), intent(out) :: B_0(3, 8), B_L(3, 8), B_merk(3, 8)
+        real(wp), intent(out) :: B_0(3, 8), B_L(3, 8)
 
         real(wp) :: N_thilde(4, 8), L(3, 4), Gamma(2, 2), Gamma_thilde(4, 4), gi(4, 2, 4), thilde(4, 8)
         real(wp) :: xi_i(4) = [-1.0_wp, 1.0_wp, 1.0_wp, -1.0_wp]
         real(wp) :: eta_i(4) = [-1.0_wp, -1.0_wp, 1.0_wp, 1.0_wp]
-        real(wp) :: dNdxi(4), dNdeta(4), theta_x(2), theta_y(2)
+        real(wp) :: dNdxi(4), dNdeta(4), theta(4), dNdx(4), dNdy(4)
         integer :: i
-
+        
         ! Defined in (8.6) in courese notes
         L = 0.0_wp
         L(1, 1) = 1
@@ -55,8 +54,7 @@ contains
         n = 0.0_wp
         N_thilde = 0.0_wp
         gi = 0.0_wp
-        theta_x = 0.0_wp
-        theta_y = 0.0_wp
+        theta = 0.0_wp
 
         ! Building the N_thilde and n matrices given in DAY8, the G-matrix and the A-matrix
         do i = 1, 4
@@ -68,19 +66,7 @@ contains
             N_thilde(4, 2*i) = dNdeta(i)
             n(1, 2*i-1) = 0.25_wp * (1+xi_i(i)*xi)*(1+eta_i(i)*eta)
             n(2, 2*i) = 0.25_wp * (1+xi_i(i)*xi)*(1+eta_i(i)*eta)
-            gi(:, :, i) = reshape([dNdxi(i), 0.0_wp, dNdeta(i), 0.0_wp, &
-                                   0.0_wp, dNdxi(i), dNdeta(i), 0.0_wp], [4, 2])
-            G(:, 2*i -1:2*i) = gi(:, :, i)
-            theta_x(1) = theta_x(1) + dNdxi(i) * de(2*i-1)
-            theta_x(2) = theta_x(2) + dNdxi(i) * de(2*i)
-            theta_y(1) = theta_y(1) + dNdeta(i) * de(2*i-1)
-            theta_y(2) = theta_y(2) + dNdeta(i) * de(2*i)
         end do
-
-        ! Defining the A-matrix
-        A(1, :) = [theta_x(1), theta_x(2), 0.0_wp, 0.0_wp]
-        A(2, :) = [0.0_wp, 0.0_wp, theta_y(1), theta_y(2)]
-        A(3, :) = [theta_y(1), theta_y(2), theta_x(1), theta_x(2)]
 
         ! Defining the Jacobi matrix
         J(1, 1) = sum(dNdxi * ex)
@@ -99,7 +85,31 @@ contains
         Gamma_thilde = 0.0_wp
         Gamma_thilde(1:2, 1:2) = Gamma
         Gamma_thilde(3:4, 3:4) = Gamma
-        
+
+        ! Set up G-matrix, ((4x2)x4) = (4x8) which is defined in global coordinates
+        do i = 1, 4
+            ! Transforming dNdxi and dNdeta to global coordinates with Gamma, the inverse of the Jacobian
+            dNdx(i) = Gamma(1,1)*dNdxi(i) + Gamma(1,2)*dNdeta(i)
+            dNdy(i) = Gamma(2,1)*dNdxi(i) + Gamma(2,2)*dNdeta(i)
+            ! Defining the pattern for G for each of the 4 'lists'
+            G(1, 2*i-1) = dNdx(i)
+            G(1, 2*i) = 0.0_wp
+            G(2, 2*i-1) = 0.0_wp
+            G(2, 2*i) = dNdx(i)
+            G(3, 2*i-1) = dNdy(i)
+            G(3, 2*i) = 0.0_wp
+            G(4, 2*i-1) = 0.0_wp
+            G(4, 2*i) = dNdy(i)
+        end do
+
+        ! Calculate theta-vector
+        theta = matmul(G, de)
+
+        ! Defining the A-matrix
+        A(1, :) = [theta(1), theta(2), 0.0_wp, 0.0_wp]
+        A(2, :) = [0.0_wp, 0.0_wp, theta(3), theta(4)]
+        A(3, :) = [theta(3), theta(4), theta(1), theta(2)]
+
         ! Splitting multiplication up
         thilde = matmul(Gamma_thilde, N_thilde)
         B_0 = matmul(L, thilde)
@@ -110,7 +120,7 @@ contains
 !--------------------------------------------------------------------------------------------------
 !
 
-    subroutine plane42rect_ke(xe, young, nu, thk, ke, dens, R_int)
+    subroutine plane42rect_ke(xe, young, nu, thk, ke, dens, de)
 
         !! This subroutine constructs the stiffness matrix for
         !! a rectangular 4-noded quad element.
@@ -132,8 +142,9 @@ contains
             !!
             !! See also [[plane42rect]]
         real(wp), dimension(:,:), intent(out) :: ke
-        real(wp), intent(out) :: R_int(8)
         !real(wp), dimension(:,:), intent(out) :: me
+        real(wp), intent(in) :: de(8)
+            ! Element displacement
         real(wp) :: cmat(3,3), fact
         real(wp), parameter :: gauss_points(2) = [-1.0_wp/sqrt(3.0_wp), 1.0_wp/sqrt(3.0_wp)]
         real(wp), parameter :: gauss_weight(2) = [1.0_wp, 1.0_wp]
@@ -142,9 +153,10 @@ contains
         real(wp) :: B_L(3,8), A(3,4), G(4,8), AG(4, 8), B_strek(3, 8)
         integer :: i, y, n_g
 
+        real(wp) :: xi, eta, estrain(3)
+
         ! Resetting element stiffness matrix
         ke = 0.0_wp
-        R_int = 0.0_wp
 
         ! build constitutive matrix (plane stress)
         cmat = 0.0_wp
@@ -161,8 +173,6 @@ contains
         ex = xe(1::2)
         ey = xe(2::2)
 
-        ! Collecting the stress
-        call plane42rect_ss(xe, de, young, nu, estress, estrain, xi, eta)
         ! Assembling the (2x2) identity matrix
         I_mat = 0.0_wp
         I_mat(1, 1) = 1.0_wp
@@ -194,11 +204,95 @@ contains
                 ke_0 = gauss_weight(i)*gauss_weight(y)*thk*matmul(transpose(B_strek), CB)*J_det
                 ke_sigma = gauss_weight(i)*gauss_weight(y)*thk*matmul(transpose(G), AG)*J_det
                 ke = ke + ke_0 + ke_sigma
-                R_int = R_int + gauss_weight(i)*gauss_weight(y)*thk*matmul(transpose(B_strek), estress)*J_det
             end do
         end do
 
     end subroutine plane42rect_ke
+!
+!--------------------------------------------------------------------------------------------------
+!
+    subroutine plane42rect_residual(xe, young, nu, thk, dens, R_int, de)
+
+                !! This subroutine constructs the stiffness matrix for
+        !! a rectangular 4-noded quad element.
+        real(wp), intent(in) :: young
+            !! Young's Modulus for this element
+        real(wp), intent(in) :: nu
+            !! Poisson's Ratio for this element
+        real(wp), intent(in) :: thk
+            !! Thickness of this element
+        real(wp), intent(in) :: dens
+            !! Density of this element
+        real(wp), dimension(:), intent(in) :: xe
+            !! Nodal coordinates of this element in undeformed configuration
+            !!
+            !! * `xe(1:2)` = \((x,y)\)-coordinates of element node 1
+            !! * `xe(3:4)` = \((x,y)\)-coordinates of element node 1
+            !! * `xe(5:6)` = \((x,y)\)-coordinates of element node 2
+            !! * `xe(7:8)` = \((x,y)\)-coordinates of element node 2
+            !!
+            !! See also [[plane42rect]]
+        real(wp), intent(in) :: de(8)
+        real(wp), intent(out) :: R_int(8)
+        !real(wp), dimension(:,:), intent(out) :: me
+        real(wp) :: cmat(3,3), fact
+        real(wp), parameter :: gauss_points(2) = [-1.0_wp/sqrt(3.0_wp), 1.0_wp/sqrt(3.0_wp)]
+        real(wp), parameter :: gauss_weight(2) = [1.0_wp, 1.0_wp]
+        real(wp) :: ex(4), ey(4), estress(3)
+        real(wp) :: B_0(3, 8), J_det, J(2, 2), n(2, 8), CB(3, 8), ke_sigma(8, 8), ke_0(8,8), M(4, 4), I_mat(2, 2)
+        real(wp) :: B_L(3,8), A(3,4), G(4,8), AG(4, 8), B_strek(3, 8)
+        integer :: i, y, n_g
+        real(wp) :: xi, eta, estrain(3)
+
+        ! Resetting Residual
+        R_int = 0.0_wp
+
+        ! build constitutive matrix (plane stress)
+        cmat = 0.0_wp
+        fact = young/(1-nu**2)
+        cmat(1,1) = fact
+        cmat(1,2) = fact*nu
+        cmat(2,1) = fact*nu
+        cmat(2,2) = fact
+        cmat(3,3) = fact*(1-nu)/2
+
+        ! Gaus-points, 2*n_g - 1 = p, p = 2 => n_g >= 1.5 => n_g = 2
+        n_g = 2
+        ! Picking out the x and y coordinates, they are every other term each
+        ex = xe(1::2)
+        ey = xe(2::2)
+
+        ! Assembling the (2x2) identity matrix
+        I_mat = 0.0_wp
+        I_mat(1, 1) = 1.0_wp
+        I_mat(2, 2) = 1.0_wp
+        
+        ! Double loop to calculate element stiffness matrix
+        do i = 1, n_g
+
+            ! y because fortran doesnt care about capitol letters
+            do y = 1, n_g
+
+                ! Pick out xi and eta for the given gauss point
+                xi = gauss_points(i)
+                eta = gauss_points(y)
+
+                ! Call shape function to retrieve B_0, B_l, J_det and J
+                call plane42rect_shape(ex, ey, xi, eta, n, B_0, J_det, J, de, B_L, A, G)
+
+                ! Call stress/strain-function
+                call plane42rect_ss(xe, de, young, nu, estress, estrain, xi, eta)
+
+                ! Splitting up matmul because of potential stack overflow problem
+                B_strek = B_0 + B_L
+
+                ! Calculating residual
+                R_int = R_int + gauss_weight(i)*gauss_weight(y)*thk*matmul(transpose(B_strek), estress)*J_det
+            end do
+        end do
+
+
+    end subroutine plane42rect_residual
 !
 !--------------------------------------------------------------------------------------------------
 !
@@ -230,6 +324,9 @@ contains
         real(wp), parameter :: gauss_points(2) = [-1.0_wp/sqrt(3.0_wp), 1.0_wp/sqrt(3.0_wp)]
         integer :: i
         integer, parameter :: n_g = 2
+        real(wp) :: de0(8), B_L(3,8), A(4,8), G(4,8)
+        
+        de0 = 0.0_wp
         
         ex = xe(1::2)
         ey = xe(2::2)
@@ -240,7 +337,7 @@ contains
         if (eface == 1) then
             ! iterating through Gauss points
             do i = 1, n_g
-                call plane42rect_shape(ex, ey, gauss_points(i), -1.0_wp, n, B_0, J_det, J)
+                call plane42rect_shape(ex, ey, gauss_points(i), -1.0_wp, n, B_0, J_det, J, de0, B_L, A, G)
                 ! Defining the J-vector for consistant nodal loads
                 J_cal(1) = -J(1, 2)
                 J_cal(2) = J(1, 1)
@@ -249,7 +346,7 @@ contains
         elseif (eface == 2) then
             ! iterating through Gauss points
             do i = 1, n_g
-                call plane42rect_shape(ex, ey, 1.0_wp, gauss_points(i), n, B_0, J_det, J)
+                call plane42rect_shape(ex, ey, 1.0_wp, gauss_points(i), n, B_0, J_det, J, de0, B_L, A, G)
                 ! Defining the J-vector for consistant nodal loads
                 J_cal(1) = -J(2, 2)
                 J_cal(2) = J(2, 1)
@@ -258,7 +355,7 @@ contains
         elseif (eface == 3) then
             ! iterating through Gauss points
             do i = 1, n_g
-                call plane42rect_shape(ex, ey, gauss_points(i), 1.0_wp, n, B_0, J_det, J)
+                call plane42rect_shape(ex, ey, gauss_points(i), 1.0_wp, n, B_0, J_det, J, de0, B_L, A, G)
                 ! Defining the J-vector for consistant nodal loads
                 J_cal(1) = J(1, 2)
                 J_cal(2) = -J(1, 1)
@@ -267,7 +364,7 @@ contains
         elseif (eface == 4) then
             ! iterating through Gauss points
             do i = 1, n_g
-                call plane42rect_shape(ex, ey, -1.0_wp, gauss_points(i), n, B_0, J_det, J)
+                call plane42rect_shape(ex, ey, -1.0_wp, gauss_points(i), n, B_0, J_det, J, de0, B_L, A, G)
                 ! Defining the J-vector for consistant nodal loads
                 J_cal(1) = J(2, 2)
                 J_cal(2) = -J(2, 1)
@@ -312,7 +409,7 @@ contains
         ! New variables
         real(wp) :: B_0(3, 8), cmat(3, 3), ex(4), ey(4), n(2, 8), J(2, 2)
         real(wp) :: B_L(3, 8), A(3, 4), G(4, 8), B_prod(3, 8)
-        real(wp) :: fact, J_det, xi, eta
+        real(wp) :: fact, J_det
 
         ex = xe(1::2)
         ey = xe(2::2)
@@ -321,6 +418,7 @@ contains
 
         call plane42rect_shape(ex, ey, xi, eta, n, B_0, J_det, J, de, B_L, A, G)
 
+        ! Calculate product for strain calculation
         B_prod = B_0 + 0.5_wp * B_L
         ! Compute element strain
         estrain = matmul(B_prod, de)
@@ -334,7 +432,7 @@ contains
         cmat(2,2) = fact
         cmat(3,3) = fact*(1.0_wp-nu)/2
         
-        ! Compute element stress
+        ! Compute element stress, still linear material
         estress = matmul(cmat, estrain)
 
         ! Compute principal stress and direction
