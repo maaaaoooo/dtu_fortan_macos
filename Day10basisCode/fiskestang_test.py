@@ -12,8 +12,8 @@ KILDER = ["types.f90", "fedata.f90", "link1.f90", "numeth.f90", "plane42rectskew
 OUTPUT = lambda navn: navn + ".txt"   # programmet skriver <inputnavn>.txt
 L, h, ny = 5.0, 0.25, 8           # lengde, høyde, elementer over høyden
 E, nu, t = 10000.0, 0.3, 0.25
-# ALPHA2 = [0.25, 0.5, 1, 2, 3, 4, 6, 8, 10, 20]   # alpha^2 = P L^2/(E I)
-ALPHA2 = [30, 40, 50]   # alpha^2 = P L^2/(E I)
+ALPHA2 = [0.25, 0.5, 1, 2, 3, 4, 6, 8, 10, 20]   # alpha^2 = P L^2/(E I)
+# ALPHA2 = [30, 40, 50]   # alpha^2 = P L^2/(E I)
 
 # --------------------------------------------------------------
 

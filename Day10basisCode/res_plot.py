@@ -2,8 +2,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 from scipy.special import ellipk, ellipkinc, ellipe, ellipeinc
 
-res = ['fiskestang', 'knekking']
-a = res[1]
+res = ['fiskestang', 'knekking', 'von_mises']
+a = res[2]
 E = 10e4
 I = (0.25**2)/12
 L = 5
@@ -49,6 +49,7 @@ if (a == 'fiskestang'):
     plt.ylim(0, 1)
     plt.xlim(0, 10.5)
     plt.legend(fontsize = 12)
+    plt.tight_layout()
     plt.show()
 
 if (a == 'knekking'):
@@ -79,4 +80,35 @@ if (a == 'knekking'):
     plt.ylim(-1.2, 0.2)
     plt.xlim(0.2, 1.2)
     plt.legend(fontsize = 12)
+    plt.tight_layout()
+    plt.show()
+
+if (a == 'von_mises'):
+    R = np.loadtxt("vonmises_F_v.csv")
+    F =     R[:,0]*(-1)
+    def_m = R[:,1]*(-1)
+    konv =  R[:,2]
+
+    idx = 0
+    for i in range(2, len(def_m)-1):
+        std = def_m[1]-def_m[0]
+        if (def_m[i+1]-def_m[i]) > 10*std:
+            idx = i
+            break
+    print(i)
+    print(def_m[idx])
+
+    farger = ["green" if k == 0 else "red" for k in konv]
+
+    # plt.plot(def_m, F, marker = 'o')
+    plt.plot(def_m, F, "-", color="gray", label = 'Displacement trend')
+    plt.axhline(F[idx], 0, 1, color = 'black', linestyle = '--', label = r'$P_{cr}$: Snap-through')
+    plt.scatter(def_m, F, c=farger, zorder=3, label = 'Green = Converged')
+    plt.scatter([], [], c="red", label="Red = Not converged")
+    plt.xlim(0, 0.32)
+    plt.xlabel(r'Deformation at midpoint', fontsize = 12)
+    plt.ylabel(r'Force', fontsize = 12)
+    plt.grid()
+    plt.legend(fontsize = 12)
+    plt.tight_layout()
     plt.show()
