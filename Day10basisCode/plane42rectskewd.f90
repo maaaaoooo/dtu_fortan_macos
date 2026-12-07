@@ -235,37 +235,22 @@ contains
         real(wp), intent(in) :: de(8)
         real(wp), intent(out) :: R_int(8)
         !real(wp), dimension(:,:), intent(out) :: me
-        real(wp) :: cmat(3,3), fact
         real(wp), parameter :: gauss_points(2) = [-1.0_wp/sqrt(3.0_wp), 1.0_wp/sqrt(3.0_wp)]
         real(wp), parameter :: gauss_weight(2) = [1.0_wp, 1.0_wp]
         real(wp) :: ex(4), ey(4), estress(3)
-        real(wp) :: B_0(3, 8), J_det, J(2, 2), n(2, 8), CB(3, 8), ke_sigma(8, 8), ke_0(8,8), M(4, 4), I_mat(2, 2)
-        real(wp) :: B_L(3,8), A(3,4), G(4,8), AG(4, 8), B_strek(3, 8)
+        real(wp) :: B_0(3, 8), J_det, J(2, 2), n(2, 8)
+        real(wp) :: B_L(3,8), A(3,4), G(4,8), B_strek(3, 8)
         integer :: i, y, n_g
         real(wp) :: xi, eta, estrain(3)
 
         ! Resetting Residual
         R_int = 0.0_wp
 
-        ! build constitutive matrix (plane stress)
-        cmat = 0.0_wp
-        fact = young/(1-nu**2)
-        cmat(1,1) = fact
-        cmat(1,2) = fact*nu
-        cmat(2,1) = fact*nu
-        cmat(2,2) = fact
-        cmat(3,3) = fact*(1-nu)/2
-
         ! Gaus-points, 2*n_g - 1 = p, p = 2 => n_g >= 1.5 => n_g = 2
         n_g = 2
         ! Picking out the x and y coordinates, they are every other term each
         ex = xe(1::2)
         ey = xe(2::2)
-
-        ! Assembling the (2x2) identity matrix
-        I_mat = 0.0_wp
-        I_mat(1, 1) = 1.0_wp
-        I_mat(2, 2) = 1.0_wp
         
         ! Double loop to calculate element stiffness matrix
         do i = 1, n_g

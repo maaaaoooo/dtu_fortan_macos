@@ -5,7 +5,7 @@ module fea
     implicit none
     save
     private
-    public :: displ, initial, buildload, buildstiff, enforce, recover, compliance, eigen, mmul, Newton_Raphson, Euler_method, Residual, enforce_NR
+    public :: displ, initial, buildload, buildstiff, enforce, recover, compliance, eigen, mmul, Newton_Raphson, Residual, enforce_NR, recover_NR
 
 contains
 
@@ -20,19 +20,27 @@ contains
         use processor
         use plane42rectskewd
 
+        integer, parameter :: n_incr = 400, i_max = 500
         integer, dimension(mdim) :: edof
         real(wp) :: delta_p(2*nn), delta_D(2*nn), D_i(2*nn)
-        real(wp), parameter :: tol = 1.0e-10_wp
-        integer :: e, i, y, n, idof
-        integer, parameter :: n_incr = 600, i_max = 500
+        real(wp), parameter :: tol = 1.0e-5_wp
+        integer :: e, i, y, n, idof, j, load_dof, dir, idx
         real(wp), dimension(:), allocatable :: plotval
         ! Logical argument for convergence test
         logical :: converged
+
+        print *, 'mat 1: E=', mprop(1)%young, ' thk=', mprop(1)%thk, ' area=', mprop(1)%area
+        print *, 'mat 2: E=', mprop(2)%young, ' thk=', mprop(2)%thk, ' area=', mprop(2)%area
+
+        ! Make file to save data to plot
+        ! open (42, file='deformations.dat', status='replace')
+        open (67, file = 'Buckling.dat', status='replace')
 
         neqn = 2*nn
 
         call buildload
 
+        ! Reset all values
         d = 0.0_wp
         p_0 = 0.0_wp
         delta_p = p/n_incr
@@ -86,14 +94,14 @@ contains
                     call bsolve(kmat, R_vec)
                 end if
 
-                ! bsolve returns values with last input-vector => update delta_D
+                ! bsolve/solve returns values with last input-vector => update delta_D
                 delta_D(1:neqn) = R_vec(1:neqn)
             
                 ! Add displacement-change to n-th Displacement for 
                 D_i(1:neqn) = D_i(1:neqn) + delta_D(1:neqn)
-            
 
             end do
+
 
             ! Checking if convergence was met
             if (.not. converged) then
@@ -103,28 +111,52 @@ contains
 
             ! Save iteration in d
             d(1:neqn) = D_i(1:neqn)
+            
+            !Note the displacement for plotting, script for von mises truss
+            ! do j = 1, np
+            !     ! Find dof of load in x and y-dir
+            !     load_dof = int(2*(loads(j,2)-1) + loads(j,3))
+            !     dir = int(loads(j,3))
+            !     ! Add load, deformation and convergence-statement at load to external file
+            !     write (42, '(3(1x, es20.10), 1x, i8)') p_0(load_dof), d(load_dof+1-dir), d(load_dof+2-dir), merge(1, 0, converged)
+            ! end do
 
-        end do
+            ! Script to make data for plots, forces applied and displacements
+            ! write (67, '(4(1x, es20.10))') p_0(2*(124-1)+2), p_0(2*(487-1)+2), d(2*(310-1)+1), d(2*(667-1)+1)
+            ! write (67, '(4(1x, es20.10))') p_0(2*(2396-1)+2), p_0(2*(487-1)+2), d(2*(1328-1)+1), d(2*(667-1)+1)
+            ! write (67, '(4(1x, es20.10))') p_0(2*(8394-1)+2), p_0(2*(487-1)+2), d(2*(4659-1)+1), d(2*(667-1)+1)
+            ! write (67, '(4(1x, es20.10))') p_0(2*(21592-1)+2), p_0(2*(21610-1)+2), d(2*(11966-1)+1), d(2*(10823-1)+1)
+            ! write (67, '(4(1x, es20.10))') p_0(2*(21595-1)+2), p_0(2*(21610-1)+2), d(2*(10796-1)+1), d(2*(10823-1)+1)
+            
+            ! T240
+            ! write (67, '(4(1x, es20.10))') p_0(2*(2397-1)+2), p_0(2*(2406-1)+2), d(2*(1328-1)+1), d(2*(1213-1)+1)
+            ! write (67, '(4(1x, es20.10))') p_0(2*(4315-1)+2), p_0(2*(2406-1)+2), d(2*(2390-1)+1), d(2*(1213-1)+1)
+            write (67, '(4(1x, es20.10))') p_0(2*(8151-1)+2), p_0(2*(8185-1)+2), d(2*(4514-1)+1), d(2*(4565-1)+1)
 
-        allocate (plotval(ne))
-        do e = 1, ne
-            ! Allocated different stresses to elements
-            if (element(e)%id == 1) then
-                plotval(e) = stress(e,1)
-            ! Allocated different stresses to elements    
-            else if (element(e)%id == 2) then
-                plotval(e) = stress(e,3)
-            end if
         end do
 
         ! Recover stress
-        call recover
+        call recover_NR
 
         ! Output results
         call output
 
+        ! Plot deformed structure
         call plotmatlabdef('Deformed')
-        call plotmatlabeval('Shear stress',plotval)
+
+        ! Plot element values
+        allocate (plotval(ne))
+        do e = 1, ne
+            ! Allocated different stresses to elements
+            if (element(e)%id == 1) then
+
+                plotval(e) = stress(e,1)
+            ! Allocated different stresses to elements    
+            else if (element(e)%id == 2) then
+                plotval(e) = stress(e,2)
+            end if
+        end do
+        call plotmatlabeval('Normal stress',plotval)
         call plotmatlabeval('von Mises', stress_eq(:, 1))
         call plotmatlabevec('Principal stresses', stress_eq(:, 2), stress_eq(:, 3), stress_eq(:, 4))
 
@@ -133,66 +165,12 @@ contains
 !
 !--------------------------------------------------------------------------------------------------
 !
-    subroutine Euler_method
-
-    use fedata
-    use numeth
-    use processor
-    use plane42rectskewd
-    
-
-    integer, dimension(mdim) :: edof
-    real(wp) :: delta_p(2*nn), delta_D(2*nn), D_i(2*nn)
-    real(wp), parameter :: tol = 1.0e-10_wp
-    integer :: e, i, y, n, idof
-    integer, parameter :: n_incr = 200
-
-    neqn = 2*nn
-
-    allocate (R_vec(neqn))
-
-    d = 0.0_wp
-    p_0 = 0.0_wp
-    delta_p = p/n_incr
-    D_i = d
-
-    do n = 1, n_incr
-
-        p_0 = p_0 + delta_p
-        call buildstiff(D_i)
-        call enforce_NR
-
-        ! Calculate change in displacement
-        if (.not. banded) then
-            ! Factor stiffness matrix
-            call factor(kmat)
-            ! Solve for displacement vector
-            call solve(-kmat, R_vec)
-        else
-            ! Factor banded stiffness matrix
-            call bfactor(kmat)
-            ! Solve for displacement vector
-            call bsolve(-kmat, R_vec)
-        end if
-
-        ! Setting the change in displacement equal to the result of the solver
-        delta_D(1:neqn) = R_vec(1:neqn)
-
-        ! Add change in displacement to total solution
-        d(1:neqn) = d(1:neqn) + delta_D(1:neqn)
-    end do
-
-    
-
-    end subroutine Euler_method
-!
-!--------------------------------------------------------------------------------------------------
-!
 
     subroutine residual(D_i)
 
         use fedata
         use plane42rectskewd
+        use link1
 
         real(wp), intent(in) :: D_i(:)
         real(wp) :: de(8)
@@ -200,7 +178,7 @@ contains
         real(wp), dimension(mdim) :: xe
 
         integer :: nen, edof(8)
-        real(wp) :: young, nu, thk, dens, R_int(8)
+        real(wp) :: young, nu, thk, dens, R_int(8), area
 
         neqn = 2*nn
 
@@ -215,16 +193,22 @@ contains
                 xe(2*y-1) = x(element(e)%ix(y),1)
                 xe(2*y) = x(element(e)%ix(y),2)
             end do                    
-
-            young = mprop(element(e)%mat)%young
-            nu = mprop(element(e)%mat)%nu
-            thk = mprop(element(e)%mat)%thk
-            dens = mprop(element(e)%mat)%dens
-
+            
             de(1:2*nen) = D_i(edof(1:2*nen))
 
-            ! Assemble the residual vector
-            call plane42rect_residual(xe, young, nu, thk, dens, R_int, de)
+            ! Making residual based on element type
+            select case( element(e)%id )
+                case( 1 )
+                    young = mprop(element(e)%mat)%young
+                    area  = mprop(element(e)%mat)%area
+                    call link1_residual(xe(1:4), young, area, de(1:4), R_int(1:4))
+                case( 2 )
+                    young = mprop(element(e)%mat)%young
+                    nu = mprop(element(e)%mat)%nu
+                    thk = mprop(element(e)%mat)%thk
+                    dens = mprop(element(e)%mat)%dens
+                    call plane42rect_residual(xe, young, nu, thk, dens, R_int, de)
+            end select
             
             ! Translating the element wise intertal residual to global
             R_vec(edof(1:2*nen)) = R_vec(edof(1:2*nen)) + R_int(1:2*nen)
@@ -595,22 +579,20 @@ contains
                 edof(2*i)   = 2 * element(e)%ix(i)
             end do
 
+            de(1:2*nen) = D_i(edof(1:2*nen))
+
             ! Gather material properties and find element stiffness matrix
             select case( element(e)%id )
             case( 1 )
                 young = mprop(element(e)%mat)%young
                 area  = mprop(element(e)%mat)%area
-                call link1_ke(xe, young, area, ke)
+                call link1_ke(xe(1:4), young, area, ke(1:4,1:4), de(1:4))
             case( 2 )
                 young = mprop(element(e)%mat)%young
                 nu = mprop(element(e)%mat)%nu
                 thk = mprop(element(e)%mat)%thk
                 dens = mprop(element(e)%mat)%dens
-                de(1:2*nen) = D_i(edof(1:2*nen))
                 call plane42rect_ke(xe, young, nu, thk, ke, dens, de)
-                ! Save element mass matrix to not calculate sitffnesses and masses
-                ! too many times, commented out in this exercise
-                !me_all(:,:,e) = me
             end select
 
             ! Assemble into global matrix
@@ -631,6 +613,8 @@ contains
                 end do
             end if  
         end do
+
+        
     end subroutine buildstiff
 !
 !--------------------------------------------------------------------------------------------------
@@ -786,7 +770,7 @@ contains
 !
 !--------------------------------------------------------------------------------------------------
 !
-    subroutine recover
+    subroutine recover_NR
 
         !! This subroutine recovers the element stress, element strain,
         !! and nodal reaction forces
@@ -797,6 +781,7 @@ contains
 
         integer :: e, i, nen
         integer :: edof(mdim)
+        real(wp) :: delx, dely, delv, delu, l0, l1, link_fac
         real(wp), dimension(mdim) :: xe, de
         real(wp), dimension(mdim, mdim) :: ke
         real(wp) :: young, area, R_int(8)
@@ -826,9 +811,100 @@ contains
             case( 1 )
                 young = mprop(element(e)%mat)%young
                 area  = mprop(element(e)%mat)%area
-                call link1_ke(xe, young, area, ke)
+                call link1_residual(xe(1:4), young, area, de(1:4), R_int(1:4))
+                p(edof(1:2*nen)) = p(edof(1:2*nen)) + R_int(1:2*nen)
+                call link1_ss(xe(1:4), de(1:4), young, estress, estrain)
+                ! Initital Rod length
+                delx = xe(3) - xe(1)
+                dely = xe(4) - xe(2)
+                l0 = sqrt((delx**2) + (dely**2))
+                ! New rod length
+                delu = de(3) - de(1)
+                delv = de(4) - de(2)
+                l1 = sqrt((delx+delu)**2 + (dely+delv)**2)
+                ! Jacobian/factor between Piola-Kirschoff stress and physical stress
+                link_fac = L1/L0
+                stress(e, 1:3) = estress * link_fac
+                strain(e, 1:3) = estrain
+            case( 2 )
+                young = mprop(element(e)%mat)%young
+                nu = mprop(element(e)%mat)%nu
+                thk = mprop(element(e)%mat)%thk
+                dens = mprop(element(e)%mat)%dens
+                ! Retrive R_int
+                call plane42rect_residual(xe, young, nu, thk, dens, R_int, de)
+                    
+                ! Compute the internal forces
+                p(edof(1:2*nen)) = p(edof(1:2*nen)) + R_int(1:2*nen)
+
+                call plane42rect_ss(xe, de, young, nu, estress, estrain, 0.0_wp, 0.0_wp)
+
+                ! Set strain and stress for the element
+                stress(e, 1:3) = estress
+                strain(e, 1:3) = estrain
+
+                ! Von mises
+                sigma_vm = sqrt((estress(1)**2) + (estress(2)**2) - (estress(1)*estress(2)) + 3*(estress(3)**2))
+                ! Sigma 1
+                sigma_1 = 0.5 * (estress(1) + estress(2))+sqrt(((estress(1)-estress(2))/2)**2 + (estress(3)**2))
+                ! Sigma 2
+                sigma_2 = 0.5 * (estress(1) + estress(2))-sqrt(((estress(1)-estress(2))/2)**2 + (estress(3)**2))
+                ! Angle
+                psi = atan2(((-2*estress(3))), ((estress(1)-estress(2))))/2.0_wp
+
+                stress_eq(e, 1) = sigma_vm
+                stress_eq(e, 2) = sigma_1
+                stress_eq(e, 3) = sigma_2
+                stress_eq(e, 4) = psi
+            end select
+        end do
+    end subroutine recover_NR
+!
+!--------------------------------------------------------------------------------------------------
+!
+    subroutine recover
+
+        !! This subroutine recovers the element stress, element strain,
+        !! and nodal reaction forces
+
+        use fedata
+        use link1
+        use plane42rectskewd
+
+        integer :: e, i, nen
+        integer :: edof(mdim)
+        real(wp), dimension(mdim) :: xe, de
+        real(wp), dimension(mdim, mdim) :: ke
+        real(wp) :: young, area
+! Hint for continuum elements:
+        real(wp):: nu, dens, thk, sigma_vm, sigma_1, sigma_2, psi
+        real(wp), dimension(3) :: estrain, estress
+        real(wp), dimension(mdim, mdim) :: me
+
+        ! Reset force vector
+        p = 0
+
+        do e = 1, ne
+
+            ! Find coordinates etc...
+            nen = element(e)%numnode
+            do i = 1,nen
+                xe(2*i-1) = x(element(e)%ix(i), 1)
+                xe(2*i)   = x(element(e)%ix(i), 2)
+                edof(2*i-1) = 2 * element(e)%ix(i) - 1
+                edof(2*i)   = 2 * element(e)%ix(i)
+                de(2*i-1) = d(edof(2*i-1))
+                de(2*i)   = d(edof(2*i))
+            end do
+        
+            ! Find stress and strain
+            select case( element(e)%id )
+            case( 1 )
+                young = mprop(element(e)%mat)%young
+                area  = mprop(element(e)%mat)%area
+                call link1_ke(xe, young, area, ke, de)
                 p(edof(1:2*nen)) = p(edof(1:2*nen)) + matmul(ke(1:2*nen,1:2*nen), de(1:2*nen))
-                call link1_ss(xe, de, young, estress, estrain)
+                call link1_ss(xe(1:4), de(1:4), young, estress, estrain)
                 stress(e, 1:3) = estress
                 strain(e, 1:3) = estrain
                 case( 2 )
@@ -836,13 +912,9 @@ contains
                     nu = mprop(element(e)%mat)%nu
                     thk = mprop(element(e)%mat)%thk
                     dens = mprop(element(e)%mat)%dens
-                    ! Retrive ke and R_int
-                    call plane42rect_ke(xe, young, nu, thk, ke, dens, de)
-                    
-                    ! Compute the internal forces
-                    p(edof(1:2*nen)) = p(edof(1:2*nen)) + R_int(1:2*nen)
-
-                    ! Set strain and stress for the element
+                    call plane42rect_ke(xe, young, nu, thk, ke, dens, me)
+                    p(edof(1:2*nen)) = p(edof(1:2*nen)) + matmul(ke(1:2*nen,1:2*nen), de(1:2*nen))
+                    call plane42rect_ss(xe, de, young, nu, estress, estrain, 0.0_wp, 0.0_wp)
                     stress(e, 1:3) = estress
                     strain(e, 1:3) = estrain
 
@@ -862,5 +934,6 @@ contains
             end select
         end do
     end subroutine recover
+
 
 end module fea

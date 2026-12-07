@@ -154,6 +154,7 @@ contains
 
         ! Make thickness equal to one as default
         mprop%thk = 1
+        mprop%area = 0
 
         ! And reset all other mprop parameters
         mprop%young = 0
@@ -465,13 +466,39 @@ contains
 !
 !--------------------------------------------------------------------------------------------------
 !
+    subroutine write_topology_split(iu)
+
+        ! Writes the element topology to a Matlab data file, split by element type:
+        !   IXQ = plane42 elements (4 nodes per row)
+        !   IXL = link1 elements   (2 nodes per row)
+
+        integer, intent(in) :: iu
+        integer :: e
+
+        write(iu,'("IXQ = [")')
+        do e = 1, ne
+            if (element(e)%id == 2) write (iu,'(4(i6,1x))') element(e)%ix(1:4)
+        end do
+        write(iu,'("];")')
+
+        write(iu,'("IXL = [")')
+        do e = 1, ne
+            if (element(e)%id == 1) write (iu,'(2(i6,1x))') element(e)%ix(1:2)
+        end do
+        write(iu,'("];")')
+    end subroutine write_topology_split
+!
+!--------------------------------------------------------------------------------------------------
+!
     subroutine plotmatlabdef(title)
 
         ! Subroutine to plot the un/deformed structure using Matlab
+        ! Mixed element types are supported:
+        ! link1 (id=1) is drawn as lines, plane42 (id=2) as patches
 
         character(len=*), intent(in) :: title
         character(len=100) :: fdata, fscript
-        integer i, j, e
+        integer i, j
 
         ! write datafile
         imatlab = imatlab + 1
@@ -486,12 +513,8 @@ contains
         write(13,'("];")')
         write(13,'( )')
 
-        ! write topology matrix
-        write(13,'("IX = [")')
-        do e = 1, ne
-            write (13,'(20(i6,1x))') (element(e)%ix(i) ,i=1,size(element(e)%ix,1))
-        end do
-        write(13,'("];")')
+        ! write topology matrices (one per element type)
+        call write_topology_split(13)
 
         ! write deformation vector
         write(13,'("D = [")')
@@ -512,46 +535,26 @@ contains
         write(13,*) 'figure'
         write(13,*) 'set(gcf,',"'",'Name',"','", trim(title) ,"'",')'
 
-        ! Element dependent code
-        ! NOTE: not possible to mix element types !!!
-        if (element(1)%id == 1) then
-            write(13,*) 'subplot(2,1,2)'
-            write(13,*) '    XX=X(:,1)+D(1:2:end);'
-            write(13,*) '    XY=X(:,2)+D(2:2:end);'
-            write(13,*) '    plot(XX(IX(:,1:2))',"'",',XY(IX(:,1:2))',"'",',"LineWidth",1.5,"color","b")'
-            write(13,*) 'title(',"'",'Deformed',"'",')'
-            write(13,*) 'axis equal'
-            write(13,*) 'xaxes = get(gca,',"'",'xlim',"'",');'
-            write(13,*) 'yaxes = get(gca,',"'",'ylim',"'",');'
-            write(13,*) 'axis off;'
-            write(13,*) 'subplot(2,1,1)'
-            write(13,*) '    XX=X(:,1);'
-            write(13,*) '    XY=X(:,2);'
-            write(13,*) '    plot(XX(IX(:,1:2))',"'",',XY(IX(:,1:2))',"'",',"LineWidth",1.5,"color","b")'
-            write(13,*) 'title(',"'",'Undeformed',"'",')'
-            write(13,*) 'axis([min(xaxes(1),min(X(:,1))) max(xaxes(2),max(X(:,1)))...'
-            write(13,*) ' min(yaxes(1),min(X(:,2))) max(yaxes(2),max(X(:,2))) ]);'
-            write(13,*) 'axis off;'
-        else if (element(1)%id == 2) then
-            write(13,*) 'xx=zeros(size(IX))',"'",';yy=xx;'
-            write(13,*) 'subplot(2,1,2)'
-            write(13,*) 'patch("Faces", IX(:,1:4), "Vertices", X(:,1:2)+[D(1:2:end)',"'",'; D(2:2:end)',"'",';]',"'",', "FaceColor", [1 1 0], "EdgeColor", "k");'
-            write(13,*) 'title(',"'",'Deformed',"'",')'
-            write(13,*) 'axis equal;'
-            write(13,*) 'xaxes = get(gca,',"'",'xlim',"'",');'
-            write(13,*) 'yaxes = get(gca,',"'",'ylim',"'",');'
-            write(13,*) 'axis off;'
-            write(13,*) 'subplot(2,1,1)'
-            write(13,*) 'patch("Faces", IX(:,1:4), "Vertices", X(:,1:2), "FaceColor", [1 1 0], "EdgeColor", "k");'
-            write(13,*) 'title(',"'",'Undeformed',"'",')'
-            write(13,*) 'axis([min(xaxes(1),min(X(:,1))) max(xaxes(2),max(X(:,1)))...'
-            write(13,*) ' min(yaxes(1),min(X(:,2))) max(yaxes(2),max(X(:,2))) ]);'
-            write(13,*) 'axis equal;'
-            write(13,*) 'axis off;'
-        else
-            write (*,'("Unsupported element type in Matlab routine:")')
-            write (*,'("plotmatlab -> plotmatlabdef")')
-        end if
+        ! Deformed
+        write(13,*) "subplot(2,1,2); hold on"
+        write(13,*) "XX=X(:,1)+D(1:2:end); XY=X(:,2)+D(2:2:end);"
+        write(13,*) "if ~isempty(IXQ), patch('Faces',IXQ,'Vertices',[XX XY],..."
+        write(13,*) "  'FaceColor',[1 1 0],'EdgeColor','k'); end"
+        write(13,*) "if ~isempty(IXL), plot(transpose(XX(IXL)),transpose(XY(IXL)),..."
+        write(13,*) "  'LineWidth',1.5,'Color','b'); end"
+        write(13,*) "title('Deformed'); axis equal;"
+        write(13,*) "xaxes = get(gca,'xlim'); yaxes = get(gca,'ylim'); axis off;"
+
+        ! Undeformed
+        write(13,*) "subplot(2,1,1); hold on"
+        write(13,*) "if ~isempty(IXQ), patch('Faces',IXQ,'Vertices',X(:,1:2),..."
+        write(13,*) "  'FaceColor',[1 1 0],'EdgeColor','k'); end"
+        write(13,*) "if ~isempty(IXL), plot(transpose(X(IXL,1)),transpose(X(IXL,2)),..."
+        write(13,*) "  'LineWidth',1.5,'Color','b'); end"
+        write(13,*) "title('Undeformed');"
+        write(13,*) "axis([min(xaxes(1),min(X(:,1))) max(xaxes(2),max(X(:,1)))..."
+        write(13,*) "  min(yaxes(1),min(X(:,2))) max(yaxes(2),max(X(:,2)))]);"
+        write(13,*) "axis equal; axis off;"
 
         ! End file and close
         write(13,*) 'hold off'
@@ -570,6 +573,7 @@ contains
     subroutine plotmatlabeval(title,data1)
 
         ! Subroutine to plot the element values using Matlab
+        ! Mixed element types are supported (same colour scale for both types)
 
         character(len=*), intent(in) :: title
         real(wp), dimension(:), intent(in) :: data1
@@ -589,17 +593,18 @@ contains
         write(13,'("];")')
         write(13,'( )')
 
-        ! write topology matrix
-        write(13,'("IX = [")')
+        ! write topology matrices (one per element type)
+        call write_topology_split(13)
+
+        ! write data1/element values, one vector per element type
+        write(13,'("plotvalQ = [")')
         do e = 1, ne
-            write (13,'(20(i6,1x))') (element(e)%ix(i) ,i=1,size(element(e)%ix,1))
+            if (element(e)%id == 2) write (13,'(f32.15)') data1(e)
         end do
         write(13,'("];")')
-
-        ! write data1/element values
-        write(13,'("plotval = [")')
-        do i = 1, ne
-            write (13,'(f32.15)') data1(i)
+        write(13,'("plotvalL = [")')
+        do e = 1, ne
+            if (element(e)%id == 1) write (13,'(f32.15)') data1(e)
         end do
         write(13,'("];")')
         close(13)
@@ -612,28 +617,20 @@ contains
         write(13,*) 'clear all'
         write(13,*) fdata(1:len_trim(fdata)-2) // ';'
         write(13,*) '% Determine colorscale'
-        write(13,*) 'colormap(',"'",'jet',"'",')'
+        write(13,*) "colormap('jet'); cmap = jet(256);"
+        write(13,*) "allv = [plotvalQ; plotvalL];"
+        write(13,*) "vmin = min(allv); vmax = max(allv);"
+        write(13,*) "if vmax == vmin, vmax = vmin + 1; end"
         write(13,*) '% Make plot'
         write(13,*) 'title(',"'", trim(title) ,"'",')'
         write(13,*) 'hold on'
-        ! Element dependent code
-        ! NOTE: not possible to mix element types !!!
-        if (element(1)%id == 1) then
-            write(13,*) 'cmap = jet(256);'
-            write(13,*) 'relval=(plotval-min(plotval))/(max(plotval)-min(plotval));'
-            write(13,*) 'XX=X(:,1);'
-            write(13,*) 'XY=X(:,2);'
-            write(13,*) 'h=plot(XX(IX(:,1:2))',"'",',XY(IX(:,1:2))',"'",',"LineWidth",1.5);'
-            write(13,*) 'for i = 1:length(h)'
-            write(13,*) '    set(h(i),"color",cmap(floor(relval(i)*255+1),:));'
-            write(13,*) 'end'
-            write(13,*) 'clim([min(plotval) max(plotval)]);'
-        else if (element(1)%id == 2) then
-            write(13,*) 'patch("Faces", IX(:,1:4), "Vertices", X(:,1:2), "CData", plotval, "FaceColor", "flat", "EdgeColor", "k");'
-        else
-            write (*,'("Unsupported element type in Matlab routine:")')
-            write (*,'("plot -> plotmatlabelements")')
-        end if
+        write(13,*) "if ~isempty(IXQ), patch('Faces',IXQ,'Vertices',X(:,1:2),..."
+        write(13,*) "  'CData',plotvalQ,'FaceColor','flat','EdgeColor','k'); end"
+        write(13,*) "for i = 1:size(IXL,1)"
+        write(13,*) "  ic = floor((plotvalL(i)-vmin)/(vmax-vmin)*255)+1;"
+        write(13,*) "  plot(X(IXL(i,:),1),X(IXL(i,:),2),'LineWidth',2,'Color',cmap(ic,:));"
+        write(13,*) "end"
+        write(13,*) "clim([vmin vmax]);"
 
         ! End file and close
         write(13,*) 'axis equal;'
@@ -655,6 +652,7 @@ contains
     subroutine plotmatlabevec(title,ppp1,ppp2,pppang)
 
         ! Vector field plot using Matlab
+        ! Vectors are only defined for plane42 elements; link1 elements are drawn as grey lines
 
         real(wp), dimension(:), intent(in) :: ppp1, ppp2, pppang
         character(len=*), intent(in) :: title
@@ -674,17 +672,13 @@ contains
         write(13,'("];")')
         write(13,'( )')
 
-        ! write topology matrix
-        write(13,'("IX = [")')
-        do e = 1, ne
-            write (13,'(20(i6,1x))') (element(e)%ix(i) ,i=1,size(element(e)%ix,1))
-        end do
-        write(13,'("];")')
+        ! write topology matrices (one per element type)
+        call write_topology_split(13)
 
-        ! write data1/element values
+        ! write vector values (plane42 elements only)
         write(13,'("vect = [")')
-        do i = 1, ne
-            write(13,*) ppp1(i), ppp2(i), pppang(i)
+        do e = 1, ne
+            if (element(e)%id == 2) write(13,*) ppp1(e), ppp2(e), pppang(e)
         end do
         write(13,'("];")')
         close(13)
@@ -697,27 +691,25 @@ contains
         write(13,*) 'clear all'
         write(13,*) fdata(1:len_trim(fdata)-2) // ';'
         write(13,*) '% Make plot'
-        ! Element dependent code
-        ! NOTE: not possible to mix element types !!!
-        if (element(1)%id == 1) then
-            print*,'LINK1 error: cannot do vector plot of truss structure'
+
+        if (count(element(1:ne)%id == 2) == 0) then
+            print*,'No plane42 elements: cannot do vector plot of truss structure'
             print*,'Files created are empty !!'
-        else if (element(1)%id == 2) then
-            write(13,*) 'ne = size(IX,1);'
+        else
+            write(13,*) 'ne = size(IXQ,1);'
             write(13,*) '% User scale parameter: See fedata - scale_vec'
             write(13,*) 'scale_vec = 1;'
             write(13,*) '% --- Characteristic length (max corner-to-corner extent in x and y) ---'
-            write(13,*) '% max_{i,j} |x_i - x_j| over the 4 corners equals max(x) - min(x)'
-            write(13,*) 'xe  = reshape(X(IX(:,1:4),1), ne, 4);'
-            write(13,*) 'ye  = reshape(X(IX(:,1:4),2), ne, 4);'
+            write(13,*) 'xe  = reshape(X(IXQ(:,1:4),1), ne, 4);'
+            write(13,*) 'ye  = reshape(X(IXQ(:,1:4),2), ne, 4);'
             write(13,*) 'clx = max(max(xe,[],2) - min(xe,[],2));'
             write(13,*) 'cly = max(max(ye,[],2) - min(ye,[],2));'
             write(13,*) 'clmax = max(clx, cly);'
             write(13,*) 'scal  = max(max(abs(vect(:,1:2))))*sqrt(10)/clmax / scale_vec;'
 
             write(13,*) '% --- Element centres (average of all element nodes) ---'
-            write(13,*) 'xc = mean(reshape(X(IX,1), size(IX)), 2);'
-            write(13,*) 'yc = mean(reshape(X(IX,2), size(IX)), 2);'
+            write(13,*) 'xc = mean(reshape(X(IXQ,1), size(IXQ)), 2);'
+            write(13,*) 'yc = mean(reshape(X(IXQ,2), size(IXQ)), 2);'
 
             write(13,*) '% --- Principal directions ---'
             write(13,*) 'th = -vect(:,3);'
@@ -736,16 +728,15 @@ contains
             write(13,*) 'figure'
 
             write(13,*) 'hold on'
-            write(13,*) '% Mesh: one patch object for all elements'
-            write(13,*) 'patch("Faces", IX(:,1:4), "Vertices", X(:,1:2), ...'
-            write(13,*) '"FaceColor", "w", "EdgeColor", "k");'
+            write(13,*) '% Mesh: one patch object for all plane42 elements'
+            write(13,*) "if ~isempty(IXQ), patch('Faces', IXQ(:,1:4), 'Vertices', X(:,1:2), ..."
+            write(13,*) "  'FaceColor', 'w', 'EdgeColor', 'k'); end"
+            write(13,*) '% Link elements as grey lines'
+            write(13,*) "if ~isempty(IXL), plot(transpose(X(IXL,1)),transpose(X(IXL,2)),..."
+            write(13,*) "  'LineWidth',1.5,'Color',[0.6 0.6 0.6]); end"
             write(13,*) '% Arrows: one quiver object per colour (blue = tension, red = compression)'
             write(13,*) 'quiver(P(pos,1),  P(pos,2),  U(pos,1),  U(pos,2),  0, "b","ShowArrowHead","off");'
             write(13,*) 'quiver(P(~pos,1), P(~pos,2), U(~pos,1), U(~pos,2), 0, "r","ShowArrowHead","off");'
-
-        else
-            write (*,'("Unsupported element type in Matlab routine:")')
-            write (*,'("plot -> plotmatlabevec")')
         endif
 
         ! End file and close
@@ -769,12 +760,13 @@ contains
         ! freq  = eigenvalue
         ! evec  = eigenvector
         ! times = [totaltime, timeinterval]
+        ! Mixed element types are supported
 
         real(wp), dimension(:), intent(in) :: evec,times
         real(wp), intent(in) :: freq
         character(len=*), intent(in) :: title
         character(len=100) :: fdata, fscript
-        integer i, j, e
+        integer i, j
 
         ! write datafile
         imatlab = imatlab + 1
@@ -789,12 +781,8 @@ contains
         write(13,'("];")')
         write(13,'( )')
 
-        ! write topology matrix
-        write(13,'("IX = [")')
-        do e = 1, ne
-            write (13,'(20(i6,1x))') (element(e)%ix(i) ,i=1,size(element(e)%ix,1))
-        end do
-        write(13,'("];")')
+        ! write topology matrices (one per element type)
+        call write_topology_split(13)
 
         ! write deformation vector
         write(13,'("D = [")')
@@ -831,19 +819,12 @@ contains
         write(13,*) 'for i = 1:length(times)'
         write(13,*) '    tfact = sin(freq*times(i));'
         write(13,*) '    clf;'
-
-        ! Element dependent code
-        ! NOTE: not possible to mix element types !!!
-        if (element(1)%id == 1) then
-            write(13,*) '    XX=X(:,1)+tfact*D(1:2:end);'
-            write(13,*) '    XY=X(:,2)+tfact*D(2:2:end);'
-            write(13,*) '    plot(XX(IX(:,1:2))',"'",',XY(IX(:,1:2))',"'",',"LineWidth",1.5,"color","b")'
-        elseif (element(1)%id == 2) then
-            write(13,*) '    patch("Faces", IX(:,1:4), "Vertices", X(:,1:2)+tfact*[D(1:2:end)',"'",'; D(2:2:end)',"'",';]',"'",', "FaceColor", [1 1 0], "EdgeColor", "k");'
-        else
-            write (*,'("Unsupported element type in Matlab routine:")')
-            write (*,'("plotmatlab -> plotmatlabdef")')
-        endif
+        write(13,*) "    hold on"
+        write(13,*) "    XX = X(:,1)+tfact*D(1:2:end); XY = X(:,2)+tfact*D(2:2:end);"
+        write(13,*) "    if ~isempty(IXQ), patch('Faces',IXQ,'Vertices',[XX XY],..."
+        write(13,*) "      'FaceColor',[1 1 0],'EdgeColor','k'); end"
+        write(13,*) "    if ~isempty(IXL), plot(transpose(XX(IXL)),transpose(XY(IXL)),..."
+        write(13,*) "      'LineWidth',1.5,'Color','b'); end"
 
         ! End file and close
 

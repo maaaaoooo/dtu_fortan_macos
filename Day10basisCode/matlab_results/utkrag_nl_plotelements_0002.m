@@ -3,11 +3,20 @@
  clear all
  utkrag_nl_plotelements_data_0002;
  % Determine colorscale
- colormap('jet')
+ colormap('jet'); cmap = jet(256);
+ allv = [plotvalQ; plotvalL];
+ vmin = min(allv); vmax = max(allv);
+ if vmax == vmin, vmax = vmin + 1; end
  % Make plot
- title('Shear stress')
+ title('Normal stress')
  hold on
- patch("Faces", IX(:,1:4), "Vertices", X(:,1:2), "CData", plotval, "FaceColor", "flat", "EdgeColor", "k");
+ if ~isempty(IXQ), patch('Faces',IXQ,'Vertices',X(:,1:2),...
+   'CData',plotvalQ,'FaceColor','flat','EdgeColor','k'); end
+ for i = 1:size(IXL,1)
+   ic = floor((plotvalL(i)-vmin)/(vmax-vmin)*255)+1;
+   plot(X(IXL(i,:),1),X(IXL(i,:),2),'LineWidth',2,'Color',cmap(ic,:));
+ end
+ clim([vmin vmax]);
  axis equal;
  axis off;
  colorbar;

@@ -1,0 +1,14 @@
+ Node            Displacements                Applied/reaction forces
+number     1-direction     2-direction      1-direction     2-direction
+     1     0.000000000     0.000000000    -19.021960377     7.500000000
+     2     0.000000000    -0.991421692      0.000000000   -15.000000000
+     3     0.000000000     0.000000000     19.021960377     7.500000000
+                                            ___________     ___________
+                              Summation     0.000000000     0.000000000
+
+Element                    Element strain                                   Element Stress
+number      1-direction     2-direction     3-direction      1-direction     2-direction     3-direction
+      1     0.039373365                                    408.942527298
+      2     0.039373365                                    408.942527298
+
+Element   von Mises       sigma_1         sigma_2         psi [rad]

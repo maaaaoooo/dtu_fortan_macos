@@ -25,18 +25,22 @@ From Python:
 
     import femplot as fp
     d = fp.read_data('example1_plotdeformed_data0001.m')
-    fp.plot_deformed(d['X'], d['IX'], d['D'], title='Deformed')
+    fp.plot_deformed(d['X'], d['IXQ'], d['IXL'], d['D'], title='Deformed')
     fp.show()
 
-Element type is not stored in the data files, so it is inferred from IX:
-rows whose 3rd/4th node are 0 are 2-node trusses (LINK1), otherwise 4-node
-quads (PLANE42 / PLANE42RECT / PLANE55 / Stokes). Mixing types is not
-supported, as in the Fortran code. Node numbers in IX are 1-based.
+The data files hold the topology split by element type:
+IXQ = 4-node quads (PLANE42 / PLANE42RECT / PLANE55 / Stokes), one row per element,
+IXL = 2-node trusses (LINK1), one row per element. Mixed LINK1 + PLANE42 models are
+supported. Old files with a single IX matrix are still read: rows whose 3rd/4th node
+are 0 are trusses, otherwise quads. Node numbers are 1-based.
+
+Element results come as plotvalQ / plotvalL (one value per quad / per link, in the
+same order as IXQ / IXL).
 """
 
 # This file was generated based on the FEM Code of Casper Schousboe Andreasen, 2026
 # with help from Claude.
-# Version 0.9
+# Version 0.9 (modified: mixed LINK1 + PLANE42 support)
 # Please report bugs or suggestions to csan@dtu.dk
 
 __version__ = '0.9'
@@ -51,6 +55,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from matplotlib.collections import LineCollection, PolyCollection
+from matplotlib.colors import Normalize
 from matplotlib.tri import Triangulation
 
 __all__ = ['read_data', 'read_script_params', 'plot_deformed',
@@ -67,22 +72,48 @@ _BLOCK = re.compile(r'(\w+)\s*=\s*\[(.*?)\];', re.S)
 def read_data(path):
     """Read a MATLAB data file written by processor.f90.
 
-    Returns a dict of numpy arrays, e.g. {'X': (nn,2), 'IX': (ne,4), 'D': (neqn,)}.
-    IX is returned as an int array (still 1-based, 0 = unused node slot).
-    Column vectors (D, T, plotval) are returned 1-D.
+    Returns a dict of numpy arrays, e.g. {'X': (nn,2), 'IXQ': (nq,4), 'IXL': (nl,2),
+    'D': (neqn,)}. IXQ/IXL are int arrays (1-based). Column vectors (D, T,
+    plotvalQ, plotvalL) are returned 1-D. Old single-matrix files (IX, plotval)
+    are converted to the IXQ/IXL (plotvalQ/plotvalL) form.
     """
     with open(path) as f:
         text = f.read()
     out = {}
     for name, body in _BLOCK.findall(text):
         rows = [r.split() for r in body.strip().splitlines() if r.strip()]
-        arr = np.array(rows, dtype=float)
+        arr = np.array(rows, dtype=float) if rows else np.zeros((0,))
         if arr.ndim == 2 and arr.shape[1] == 1:
             arr = arr[:, 0]
-        if name == 'IX':
+        if name == 'IXQ':
+            arr = arr.reshape(-1, 4).astype(int)
+        elif name == 'IXL':
+            arr = arr.reshape(-1, 2).astype(int)
+        elif name == 'IX':
             arr = np.atleast_2d(arr).astype(int)
         out[name] = arr
-    return out
+    return _split_old_format(out)
+
+
+def _split_old_format(d):
+    """Convert old single-type files (IX, plotval) to IXQ/IXL (plotvalQ/plotvalL)."""
+    if 'IX' in d and 'IXQ' not in d:
+        IX = d.pop('IX')
+        if IX.shape[1] < 3 or np.all(IX[:, 2:] == 0):
+            d['IXL'] = IX[:, :2]
+            d['IXQ'] = np.zeros((0, 4), dtype=int)
+            if 'plotval' in d:
+                d['plotvalL'] = d.pop('plotval')
+                d['plotvalQ'] = np.zeros(0)
+        else:
+            d['IXQ'] = IX[:, :4]
+            d['IXL'] = np.zeros((0, 2), dtype=int)
+            if 'plotval' in d:
+                d['plotvalQ'] = d.pop('plotval')
+                d['plotvalL'] = np.zeros(0)
+    d.setdefault('IXQ', np.zeros((0, 4), dtype=int))
+    d.setdefault('IXL', np.zeros((0, 2), dtype=int))
+    return d
 
 
 def read_script_params(path):
@@ -108,15 +139,6 @@ def read_script_params(path):
 # Helpers
 # --------------------------------------------------------------------------
 
-def _is_truss(IX):
-    return IX.shape[1] < 3 or np.all(IX[:, 2:] == 0)
-
-
-def _nodes(IX):
-    """0-based node index array: (ne,2) for trusses, (ne,4) for quads."""
-    return IX[:, :2] - 1 if _is_truss(IX) else IX[:, :4] - 1
-
-
 def _nodal_disp(X, D):
     """Split a global dof vector into nodal (ux, uy). Works for 2 dof/node
     (structural) and 3 dof/node (Stokes: u, v, p)."""
@@ -127,25 +149,34 @@ def _nodal_disp(X, D):
     return np.column_stack((D[0::ndof], D[1::ndof]))
 
 
-def _edges(xy):
-    """Element outlines as line segments; xy is (ne,nnode,2). Trusses give
-    one segment per bar, quads a closed polyline per element."""
-    if xy.shape[1] == 2:
-        return xy
-    return [np.vstack((p, p[:1])) for p in xy]
+def _xy(X, IX):
+    """Element node coordinates, shape (nel, nnode, 2). IX is 1-based."""
+    return X[:, :2][IX - 1]
 
 
-def _draw_mesh(ax, X, IX, facecolor=(1, 1, 0), color='b', **kw):
-    """Draw the mesh: blue lines for trusses, yellow patches for quads
-    (same defaults as the MATLAB scripts)."""
-    xy = X[:, :2][_nodes(IX)]
-    if _is_truss(IX):
-        coll = LineCollection(xy, colors=color, linewidths=1.5, **kw)
-    else:
-        coll = PolyCollection(xy, facecolors=facecolor, edgecolors='k',
-                              linewidths=0.5, **kw)
-    ax.add_collection(coll)
-    return coll
+def _edges(X, IXQ, IXL):
+    """All element outlines as line segments: closed polylines for quads,
+    one segment per bar for links."""
+    segs = [np.vstack((p, p[:1])) for p in _xy(X, IXQ)]
+    segs += list(_xy(X, IXL))
+    return segs
+
+
+def _draw_mesh(ax, X, IXQ, IXL, facecolor=(1, 1, 0), color='b', linecolor=None,
+               **kw):
+    """Draw the mesh: yellow patches for quads, blue lines for trusses
+    (same defaults as the MATLAB scripts). Returns (quad_coll, link_coll);
+    an entry is None if there are no elements of that type."""
+    qc = lc = None
+    if len(IXQ):
+        qc = PolyCollection(_xy(X, IXQ), facecolors=facecolor, edgecolors='k',
+                            linewidths=0.5, **kw)
+        ax.add_collection(qc)
+    if len(IXL):
+        lc = LineCollection(_xy(X, IXL), colors=linecolor or color,
+                            linewidths=1.5, **kw)
+        ax.add_collection(lc)
+    return qc, lc
 
 
 def _finish(ax, title=None):
@@ -170,7 +201,7 @@ def _new_fig(title):
 # Plot functions (one per Fortran routine)
 # --------------------------------------------------------------------------
 
-def plot_deformed(X, IX, D, title='', scale=1.0):
+def plot_deformed(X, IXQ, IXL, D, title='', scale=1.0):
     """Undeformed (top) and deformed (bottom) structure.  [plotmatlabdef]
 
     scale -- displacement magnification (1 = true scale, as in MATLAB).
@@ -179,8 +210,8 @@ def plot_deformed(X, IX, D, title='', scale=1.0):
     fig = _new_fig(title)
     ax1 = fig.add_subplot(2, 1, 1)
     ax2 = fig.add_subplot(2, 1, 2, sharex=ax1, sharey=ax1)
-    _draw_mesh(ax1, X, IX)
-    _draw_mesh(ax2, Xd, IX)
+    _draw_mesh(ax1, X, IXQ, IXL)
+    _draw_mesh(ax2, Xd, IXQ, IXL)
     _finish(ax1, 'Undeformed')
     _finish(ax2, 'Deformed' if scale == 1 else 'Deformed (x%g)' % scale)
     # common limits so the two panels are directly comparable
@@ -191,42 +222,48 @@ def plot_deformed(X, IX, D, title='', scale=1.0):
     return fig
 
 
-def plot_elements(X, IX, plotval, title='', cmap='jet'):
-    """Constant value per element, coloured with a colorbar.  [plotmatlabeval]"""
-    plotval = np.asarray(plotval, dtype=float).ravel()
-    fig = _new_fig(title)
-    ax = fig.add_subplot(1, 1, 1)
-    xy = X[:, :2][_nodes(IX)]
-    if _is_truss(IX):
-        coll = LineCollection(xy, cmap=cmap, linewidths=1.5)
-    else:
-        coll = PolyCollection(xy, cmap=cmap, edgecolors='k', linewidths=0.5)
-    coll.set_array(plotval)
-    vmin, vmax = plotval.min(), plotval.max()
+def plot_elements(X, IXQ, IXL, plotvalQ, plotvalL, title='', cmap='jet'):
+    """Constant value per element, coloured with a colorbar (one common
+    colour scale for quads and links).  [plotmatlabeval]"""
+    plotvalQ = np.asarray(plotvalQ, dtype=float).ravel()
+    plotvalL = np.asarray(plotvalL, dtype=float).ravel()
+    allv = np.concatenate((plotvalQ, plotvalL))
+    vmin, vmax = allv.min(), allv.max()
     if vmin == vmax:  # constant field: avoid a degenerate colour range
         vmin, vmax = vmin - 0.5, vmax + 0.5
-    coll.set_clim(vmin, vmax)
-    ax.add_collection(coll)
-    fig.colorbar(coll, ax=ax)
+    fig = _new_fig(title)
+    ax = fig.add_subplot(1, 1, 1)
+    if len(IXQ):
+        qc = PolyCollection(_xy(X, IXQ), cmap=cmap, edgecolors='k', linewidths=0.5)
+        qc.set_array(plotvalQ)
+        qc.set_clim(vmin, vmax)
+        ax.add_collection(qc)
+    if len(IXL):
+        lc = LineCollection(_xy(X, IXL), cmap=cmap, linewidths=2)
+        lc.set_array(plotvalL)
+        lc.set_clim(vmin, vmax)
+        ax.add_collection(lc)
+    sm = plt.cm.ScalarMappable(norm=Normalize(vmin, vmax), cmap=cmap)
+    fig.colorbar(sm, ax=ax)
     _finish(ax, title)
     return fig
 
 
-def plot_vector(X, IX, vect, title='', scale_vec=1.0, head_scale=0.5):
-    """Principal-stress crosses at element centres.  [plotmatlabevec]
+def plot_vector(X, IXQ, IXL, vect, title='', scale_vec=1.0, head_scale=0.5):
+    """Principal-stress crosses at element centres (quad elements only; links
+    are drawn as grey lines).  [plotmatlabevec]
 
-    vect -- (ne,3): sigma_1, sigma_2, angle [rad].
+    vect -- (nq,3): sigma_1, sigma_2, angle [rad], one row per quad element.
     Blue = tension, red = compression. Arrow length is |sigma|/scal with
     scal chosen so the largest arrow is clmax/sqrt(10) * scale_vec, where
     clmax is the largest element extent (same as the MATLAB script).
     The direction follows the MATLAB convention: (cos(-angle), sin(-angle)).
     head_scale -- arrowhead size relative to matplotlib's default (1 = default).
     """
-    if _is_truss(IX):
-        raise ValueError('LINK1: cannot do vector plot of truss structure')
+    if len(IXQ) == 0:
+        raise ValueError('no plane elements: cannot do vector plot of truss structure')
     vect = np.atleast_2d(vect)
-    nodes = _nodes(IX)
-    xy = X[:, :2][nodes]                           # (ne,4,2)
+    xy = _xy(X, IXQ)                               # (nq,4,2)
     ext = xy.max(axis=1) - xy.min(axis=1)          # element extent in x,y
     clmax = ext.max()
     scal = np.abs(vect[:, :2]).max() * np.sqrt(10) / clmax / scale_vec
@@ -234,7 +271,7 @@ def plot_vector(X, IX, vect, title='', scale_vec=1.0, head_scale=0.5):
 
     fig = _new_fig(title)
     ax = fig.add_subplot(1, 1, 1)
-    _draw_mesh(ax, X, IX, facecolor='w')
+    _draw_mesh(ax, X, IXQ, IXL, facecolor='w', linecolor='0.6')
     th = -vect[:, 2]
     dirs = (np.column_stack((np.cos(th), np.sin(th))),
             np.column_stack((np.cos(th + np.pi / 2), np.sin(th + np.pi / 2))))
@@ -252,7 +289,7 @@ def plot_vector(X, IX, vect, title='', scale_vec=1.0, head_scale=0.5):
     return fig
 
 
-def plot_eigenmode(X, IX, D, freq, timetot, timeint, title='', save=None,
+def plot_eigenmode(X, IXQ, IXL, D, freq, timetot, timeint, title='', save=None,
                    animate=True):
     """Animated eigenmode: X + sin(freq*t)*D for t in 0:timeint:timetot.
     [plotmatlabeig]
@@ -271,7 +308,6 @@ def plot_eigenmode(X, IX, D, freq, timetot, timeint, title='', save=None,
 
     fig = _new_fig(title)
     ax = fig.add_subplot(1, 1, 1)
-    nodes = _nodes(IX)
     ax.set_xlim(lo[0], hi[0])
     ax.set_ylim(lo[1], hi[1])
     ax.set_aspect('equal')
@@ -279,22 +315,25 @@ def plot_eigenmode(X, IX, D, freq, timetot, timeint, title='', save=None,
     ax.set_title(title)
 
     if not animate:
-        _draw_mesh(ax, X[:, :2] + U, IX)
+        _draw_mesh(ax, X[:, :2] + U, IXQ, IXL)
         # undeformed reference mesh on top, grey dashed
         ax.add_collection(LineCollection(
-            _edges(X[:, :2][nodes]), colors='0.4', linewidths=0.8,
+            _edges(X, IXQ, IXL), colors='0.4', linewidths=0.8,
             linestyles='--', zorder=3))
         return fig, None
 
-    coll = _draw_mesh(ax, X, IX)
+    qc, lc = _draw_mesh(ax, X, IXQ, IXL)
 
     def update(i):
-        xy = X[:, :2] + np.sin(freq * times[i]) * U
-        if isinstance(coll, PolyCollection):
-            coll.set_verts(xy[nodes])
-        else:
-            coll.set_segments(xy[nodes])
-        return (coll,)
+        xyn = X[:, :2] + np.sin(freq * times[i]) * U
+        artists = []
+        if qc is not None:
+            qc.set_verts(xyn[IXQ - 1])
+            artists.append(qc)
+        if lc is not None:
+            lc.set_segments(xyn[IXL - 1])
+            artists.append(lc)
+        return tuple(artists)
 
     anim = FuncAnimation(fig, update, frames=len(times), interval=10,
                          blit=False, repeat=True)
@@ -303,32 +342,36 @@ def plot_eigenmode(X, IX, D, freq, timetot, timeint, title='', save=None,
     return fig, anim
 
 
-def plot_scalar(X, IX, T, title='', cmap='parula', shading='gouraud'):
+def plot_scalar(X, IXQ, IXL, T, title='', cmap='parula', shading='gouraud'):
     """Nodal scalar field (e.g. temperature, pressure), interpolated over
     each element.  [plotmatlabscalar]
 
     Quads are split into two triangles for matplotlib's tripcolor;
     shading='gouraud' mimics MATLAB patch() with per-vertex colours.
+    Links are coloured by the mean of their two nodal values.
     """
     T = np.asarray(T, dtype=float).ravel()
     if cmap == 'parula':  # MATLAB default; closest matplotlib built-in
         cmap = 'viridis'
     fig = _new_fig(title)
     ax = fig.add_subplot(1, 1, 1)
-    nodes = _nodes(IX)
-    if _is_truss(IX):
-        # colour each bar by the mean of its two nodal values
-        coll = LineCollection(X[:, :2][nodes], cmap=cmap, linewidths=2)
-        coll.set_array(T[nodes].mean(axis=1))
-        ax.add_collection(coll)
-        m = coll
-    else:
+    vmin, vmax = T.min(), T.max()
+    if vmin == vmax:
+        vmin, vmax = vmin - 0.5, vmax + 0.5
+    if len(IXQ):
+        nodes = IXQ - 1
         tris = np.vstack((nodes[:, [0, 1, 2]], nodes[:, [0, 2, 3]]))
         tri = Triangulation(X[:, 0], X[:, 1], tris)
-        m = ax.tripcolor(tri, T, cmap=cmap, shading=shading)
-        ax.add_collection(PolyCollection(X[:, :2][nodes], facecolors='none',
+        ax.tripcolor(tri, T, cmap=cmap, shading=shading, vmin=vmin, vmax=vmax)
+        ax.add_collection(PolyCollection(_xy(X, IXQ), facecolors='none',
                                          edgecolors='k', linewidths=0.5))
-    fig.colorbar(m, ax=ax)
+    if len(IXL):
+        coll = LineCollection(_xy(X, IXL), cmap=cmap, linewidths=2)
+        coll.set_array(T[IXL - 1].mean(axis=1))
+        coll.set_clim(vmin, vmax)
+        ax.add_collection(coll)
+    sm = plt.cm.ScalarMappable(norm=Normalize(vmin, vmax), cmap=cmap)
+    fig.colorbar(sm, ax=ax)
     _finish(ax, title)
     return fig
 
@@ -371,22 +414,23 @@ def plot_file(path, scale=1.0, save=None, save_anim=None):
     d = read_data(data_path)
     p = read_script_params(script_path)
     title = p.get('title', '')
-    X, IX = d['X'], d['IX']
+    X, IXQ, IXL = d['X'], d['IXQ'], d['IXL']
     bad = [k for k, v in d.items() if not np.all(np.isfinite(v))]
     if bad:
         raise ValueError('%s: non-finite values (NaN/Inf) in %s'
                          % (os.path.basename(data_path), ', '.join(bad)))
     if kind == 'deformed':
-        fig = plot_deformed(X, IX, d['D'], title, scale=scale)
+        fig = plot_deformed(X, IXQ, IXL, d['D'], title, scale=scale)
     elif kind == 'elements':
-        fig = plot_elements(X, IX, d['plotval'], title)
+        fig = plot_elements(X, IXQ, IXL, d.get('plotvalQ', np.zeros(0)),
+                            d.get('plotvalL', np.zeros(0)), title)
     elif kind == 'vector':
-        fig = plot_vector(X, IX, d['vect'], title,
+        fig = plot_vector(X, IXQ, IXL, d['vect'], title,
                           scale_vec=p.get('scale_vec', 1.0))
     elif kind == 'scalar':
-        fig = plot_scalar(X, IX, d['T'], title)
+        fig = plot_scalar(X, IXQ, IXL, d['T'], title)
     elif kind == 'eig':
-        args = (X, IX, d['D'], p['freq'], p['timetot'], p['timeint'], title)
+        args = (X, IXQ, IXL, d['D'], p['freq'], p['timetot'], p['timeint'], title)
         if save_anim:
             fig, anim = plot_eigenmode(*args, save=save_anim)
             print('wrote', save_anim)
